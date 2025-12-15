@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tool Chuyển PDF/PPSX sang Word</title>
+    
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    
+    <script src="https://unpkg.com/docx@7.1.0/build/index.js"></script>
+    
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js"></script>
+
+    <style>
+        body { background-color: #f0f2f5; display: flex; align-items: center; justify-content: center; height: 100vh; font-family: 'Segoe UI', sans-serif; }
+        .card { width: 100%; max-width: 600px; border: none; box-shadow: 0 10px 20px rgba(0,0,0,0.1); }
+        .card-header { background: #4a90e2; color: white; text-align: center; padding: 20px; border-radius: 8px 8px 0 0; }
+        .btn-custom { background-color: #4a90e2; color: white; font-weight: 600; }
+        .btn-custom:hover { background-color: #357abd; color: white; }
+    </style>
+</head>
+<body>
+
+    <div class="card">
+        <div class="card-header">
+            <h3>📂 Converter Đa Năng</h3>
+            <p class="mb-0 small">Hỗ trợ: .PDF, .PPSX, .PPTX (Lấy văn bản)</p>
+        </div>
+        <div class="card-body p-4">
+            
+            <div class="mb-4">
+                <label class="form-label fw-bold">Chọn file của bạn:</label>
+                <input class="form-control form-control-lg" type="file" id="inputFile" accept=".pdf, .ppsx, .pptx">
+            </div>
+
+            <button id="convertBtn" class="btn btn-custom w-100 py-2" disabled>
+                Chuyển sang Word (.docx)
+            </button>
+
+            <div id="status" class="mt-3 text-center text-muted"></div>
+        </div>
+    </div>
+
+    <script>
+        // Cấu hình worker cho PDF
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+        const inputFile = document.getElementById('inputFile');
+        const convertBtn = document.getElementById('convertBtn');
+        const statusDiv = document.getElementById('status');
+
+        inputFile.addEventListener('change', () => {
+            if (inputFile.files.length > 0) convertBtn.removeAttribute('disabled');
+        });
+
+        convertBtn.addEventListener('click', async () => {
+            const file = inputFile.files[0];
+            if (!file) return;
+
+            statusDiv.innerHTML = "⏳ Đang phân tích file...";
+            statusDiv.className = "mt-3 text-center text-primary fw-bold";
+
+            try {
+                let textContent = [];
+                const fileName = file.name.toLowerCase();
+
+                // KIỂM TRA LOẠI FILE ĐỂ XỬ LÝ
+                if (fileName.endsWith('.pdf')) {
+                    textContent = await extractTextFromPDF(file);
+                } else if (fileName.endsWith('.ppsx') || fileName.endsWith('.pptx')) {
+                    textContent = await extractTextFromPPSX(file);
+                } else {
+                    throw new Error("Định dạng file không hỗ trợ!");
+                }
+
+                if (textContent.length === 0 || textContent.join('').trim() === "") {
+                     throw new Error("Không tìm thấy văn bản nào trong file này (Có thể là file ảnh scan).");
+                }
+
+                statusDiv.innerHTML = "📝 Đang tạo file Word...";
+                await generateDocx(textContent, file.name);
+
+                statusDiv.innerHTML = "✅ Hoàn tất! File đã được tải xuống.";
+                statusDiv.className = "mt-3 text-center text-success fw-bold";
+
+            } catch (error) {
+                console.error(error);
+                statusDiv.innerHTML = "❌ Lỗi: " + error.message;
+                statusDiv.className = "mt-3 text-center text-danger";
+            }
+        });
+
+        // --- HÀM XỬ LÝ PDF (Giữ nguyên) ---
+        async function extractTextFromPDF(file) {
+            const arrayBuffer = await file.arrayBuffer();
+            const pdf = await pdfjsLib.getDocument(arrayBuffer).promise;
+            let fullText = [];
+            for (let i = 1; i <= pdf.numPages; i++) {
+                const page = await pdf.getPage(i);
+                const textContent = await page.getTextContent();
+                const pageText = textContent.items.map(item => item.str).join(' ');
+                fullText.push(pageText);
+            }
+            return fullText;
+        }
+
+        // --- HÀM XỬ LÝ PPSX/PPTX (Mới thêm) ---
+        async function extractTextFromPPSX(file) {
+            // 1. Giải nén file PPSX (vì nó là file zip)
+            const zip = await JSZip.loadAsync(file);
+            const slides = [];
+
+            // 2. Tìm các file slide xml trong thư mục ppt/slides/
+            for (const filename in zip.files) {
+                // Regex tìm file slide1.xml, slide2.xml...
+                const match = filename.match(/ppt\/slides\/slide(\d+)\.xml/);
+                if (match) {
+                    slides.push({ 
+                        index: parseInt(match[1]), 
+                        name: filename 
+                    });
+                }
+            }
+
+            // 3. Sắp xếp slide theo đúng thứ tự (1, 2, 3...)
+            slides.sort((a, b) => a.index - b.index);
+
+            let fullText = [];
+            
+            // 4. Đọc nội dung từng slide
+            for (const slide of slides) {
+                const xmlString = await zip.file(slide.name).async("string");
+                
+                // Parse XML để lấy text
+                const parser = new DOMParser();
+                const xmlDoc = parser.parseFromString(xmlString, "application/xml");
+                
+                // Tìm thẻ <a:t> (chứa text trong PowerPoint)
+                const textNodes = xmlDoc.getElementsByTagName("a:t");
+                
+                let slideContent = "";
+                for (let i = 0; i < textNodes.length; i++) {
+                    slideContent += textNodes[i].textContent + " ";
+                }
+                
+                // Thêm dòng đánh dấu trang
+                if(slideContent.trim()) {
+                    fullText.push(`[Slide ${slide.index}] ${slideContent}`);
+                }
+            }
+            return fullText;
+        }
+
+        // --- HÀM TẠO WORD (Giữ nguyên) ---
+        async function generateDocx(paragraphs, originalName) {
+            const { Document, Packer, Paragraph, TextRun } = docx;
+            const docChildren = paragraphs.map(text => {
+                return new Paragraph({
+                    children: [ new TextRun({ text: text, font: "Arial", size: 24 }) ],
+                    spacing: { after: 200 }
+                });
+            });
+            const doc = new Document({ sections: [{ children: docChildren }] });
+            const blob = await Packer.toBlob(doc);
+            saveAs(blob, originalName.split('.')[0] + '_converted.docx');
+        }
+    </script>
+</body>
+</html>
